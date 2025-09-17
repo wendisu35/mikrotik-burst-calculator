@@ -1,0 +1,209 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MikroTik Burst / Simple Queue Generator</title>
+  <style>
+    body{font-family:Inter,ui-sans-serif,system-ui,Arial; background:#0f1724; color:#e6eef8; padding:24px;}
+    .card{max-width:760px;margin:20px auto;padding:20px;border-radius:12px;background:linear-gradient(180deg,#0b1220,#071021);box-shadow:0 8px 30px rgba(2,6,23,0.6);}
+    h1{margin:0 0 8px;font-size:20px;color:#7dd3fc}
+    label{display:block;margin-top:12px;font-size:13px;color:#cfe8ff}
+    input,select,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(124,155,255,0.08);background:#061123;color:#e6eef8;margin-top:6px;font-size:14px}
+    .row{display:flex;gap:12px}
+    .col{flex:1}
+    button{margin-top:14px;padding:10px 14px;border-radius:10px;border:0;background:#38bdf8;color:#042a3a;font-weight:700;cursor:pointer}
+    button.secondary{background:#64748b;color:#fff}
+    pre{background:#031827;padding:12px;border-radius:8px;overflow:auto;border:1px solid rgba(255,255,255,0.03);color:#bde4ff}
+    .hint{font-size:12px;color:#99c2e6;margin-top:6px}
+    .flex-between{display:flex;justify-content:space-between;align-items:center;gap:12px}
+    .small{font-size:13px;color:#9fbbe0}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>MikroTik Burst / Simple Queue Generator</h1>
+    <div class="small">Isi input di bawah → klik <strong>Generate</strong> → copy command ke WinBox / CLI.</div>
+
+    <label>Target (IP atau CIDR)</label>
+    <input id="target" placeholder="contoh: 192.168.1.0/24 atau 192.168.1.10">
+
+    <div class="row">
+      <div class="col">
+        <label>Max-limit (Kbps)</label>
+        <input id="maxlimit" type="number" placeholder="contoh: 3000 (artinya 3 Mbps)">
+      </div>
+      <div class="col">
+        <label>Burst-limit (Kbps)</label>
+        <input id="burstlimit" type="number" placeholder="contoh: 5000 (artinya 5 Mbps)">
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <label>Burst-threshold (Kbps)</label>
+        <input id="burstthreshold" type="number" placeholder="contoh: 3000 (biasanya = max-limit)">
+      </div>
+      <div class="col">
+        <label>Burst-time (detik)</label>
+        <input id="bursttime" type="number" placeholder="contoh: 10">
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <label>Priority (1-8)</label>
+        <select id="priority">
+          <option value="8">8 (default rendah)</option>
+          <option value="7">7</option>
+          <option value="6">6</option>
+          <option value="5">5</option>
+          <option value="4">4</option>
+          <option value="3">3</option>
+          <option value="2">2</option>
+          <option value="1">1 (prioritas tinggi)</option>
+        </select>
+      </div>
+      <div class="col">
+        <label>Nama queue (opsional)</label>
+        <input id="qname" placeholder="contoh: user-01 / kosong = auto">
+      </div>
+    </div>
+
+    <div class="flex-between">
+      <div>
+        <button id="generate">Generate Command</button>
+        <button class="secondary" id="reset">Reset</button>
+      </div>
+      <div class="hint">
+        Saran: gunakan <strong>burst-threshold ≈ max-limit</strong> dan <strong>burst-limit >= max-limit</strong>.
+      </div>
+    </div>
+
+    <label style="margin-top:18px">Generated MikroTik Command</label>
+    <pre id="output">Belum ada command. Klik Generate.</pre>
+
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button id="copy">Copy to clipboard</button>
+      <button id="example">Isi contoh otomatis</button>
+    </div>
+
+    <div class="hint" style="margin-top:12px">
+      Penjelasan singkat:
+      <ul style="margin:6px 0 0 18px">
+        <li>max-limit = batas normal klien (Kbps)</li>
+        <li>burst-limit = kecepatan maksimal temporer (Kbps)</li>
+        <li>burst-threshold = ambang agar client bisa burst (Kbps)</li>
+        <li>burst-time = durasi burst (detik)</li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    // helper: format value to MikroTik unit (K or M)
+    function fmtUnitKbps(kbps) {
+      if (!isFinite(kbps) || kbps <= 0) return '0k';
+      if (kbps >= 1000) {
+        let m = kbps / 1000;
+        // keep up to 2 decimals if needed
+        m = Math.round(m * 100) / 100;
+        return m % 1 === 0 ? m + "M" : m + "M";
+      } else {
+        return Math.round(kbps) + "k";
+      }
+    }
+
+    function escapeCli(s) {
+      if (!s) return '';
+      // wrap with quotes if contains spaces or special chars
+      return (/[\s"']/).test(s) ? '"' + s.replace(/"/g, '\\"') + '"' : s;
+    }
+
+    document.getElementById('generate').addEventListener('click', () => {
+      const target = document.getElementById('target').value.trim();
+      const maxlimit = Number(document.getElementById('maxlimit').value);
+      const burstlimit = Number(document.getElementById('burstlimit').value);
+      const burstthreshold = Number(document.getElementById('burstthreshold').value);
+      const bursttime = Number(document.getElementById('bursttime').value);
+      const priority = document.getElementById('priority').value;
+      let qname = document.getElementById('qname').value.trim();
+
+      // basic validation (no confirm asking)
+      if (!target) { document.getElementById('output').innerText = "⚠️ Isi Target (IP/CIDR) dulu."; return; }
+      if (!(maxlimit>0)) { document.getElementById('output').innerText = "⚠️ Isi Max-limit (Kbps) valid."; return; }
+      if (!(burstlimit>0)) { document.getElementById('output').innerText = "⚠️ Isi Burst-limit (Kbps) valid."; return; }
+      if (!(burstthreshold>0)) { document.getElementById('output').innerText = "⚠️ Isi Burst-threshold (Kbps) valid."; return; }
+      if (!(bursttime>0)) { document.getElementById('output').innerText = "⚠️ Isi Burst-time (detik) valid."; return; }
+
+      if (!qname) {
+        // make auto name
+        qname = "q-" + target.replace(/[^\w.-]/g, '_');
+      }
+
+      // format units
+      const max_u = fmtUnitKbps(maxlimit);
+      const burst_u = fmtUnitKbps(burstlimit);
+      const thresh_u = fmtUnitKbps(burstthreshold);
+
+      // generate command (symmetrical upload/download). Using /queue simple
+      const cmd = [
+        '/queue simple add',
+        'name=' + escapeCli(qname),
+        'target=' + escapeCli(target),
+        'max-limit=' + max_u + '/' + max_u,
+        'burst-limit=' + burst_u + '/' + burst_u,
+        'burst-threshold=' + thresh_u + '/' + thresh_u,
+        'burst-time=' + bursttime + 's/' + bursttime + 's',
+        'priority=' + priority
+      ].join(' ');
+
+      // helpful additional comments
+      const comment = [
+        '# Generated by MikroTik Burst Generator',
+        '# Target: ' + target,
+        '# max-limit: ' + max_u + ' (up/down)',
+        '# burst-limit: ' + burst_u,
+        '# burst-threshold: ' + thresh_u,
+        '# burst-time: ' + bursttime + 's',
+        '# priority: ' + priority,
+        '',
+        cmd
+      ].join('\\n');
+
+      document.getElementById('output').innerText = comment;
+    });
+
+    document.getElementById('copy').addEventListener('click', async () => {
+      const text = document.getElementById('output').innerText;
+      try {
+        await navigator.clipboard.writeText(text);
+        alert('Copied! Paste ke WinBox / CLI.');
+      } catch (e) {
+        alert('Gagal copy otomatis. Silakan blok & copy manual.');
+      }
+    });
+
+    document.getElementById('reset').addEventListener('click', ()=>{
+      document.getElementById('target').value = '';
+      document.getElementById('maxlimit').value = '';
+      document.getElementById('burstlimit').value = '';
+      document.getElementById('burstthreshold').value = '';
+      document.getElementById('bursttime').value = '';
+      document.getElementById('qname').value = '';
+      document.getElementById('output').innerText = 'Belum ada command. Klik Generate.';
+    });
+
+    document.getElementById('example').addEventListener('click', ()=>{
+      // sample values for quick test
+      document.getElementById('target').value = '192.168.88.0/24';
+      document.getElementById('maxlimit').value = '3000';
+      document.getElementById('burstlimit').value = '5000';
+      document.getElementById('burstthreshold').value = '3000';
+      document.getElementById('bursttime').value = '10';
+      document.getElementById('qname').value = 'rt01-users';
+      document.getElementById('priority').value = '8';
+    });
+  </script>
+</body>
+</html>
